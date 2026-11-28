@@ -2,49 +2,40 @@
 #include <SPI.h>
 #include <MFRC522.h>
 #include <Wire.h>
-#include <Adafruit_GFX.h>
-#include <Adafruit_SSD1306.h>
+#include <LiquidCrystal_I2C.h>
 #include <ESP32Servo.h>
 
 // =====================================
 // MEDICORE - SMART MEDICINE BOX
-// PHASE 1: HARDWARE PROTOTYPE
+// RFID + LCD I2C + SERVO + BUZZER
 // =====================================
 
-// RFID
+// RFID RC522
 #define RFID_SS   5
 #define RFID_RST  27
 
-// SPI
 #define SPI_SCK   18
 #define SPI_MISO  19
 #define SPI_MOSI  23
 
-// OLED
-#define OLED_SDA  21
-#define OLED_SCL  22
+// LCD I2C
+#define LCD_SDA   21
+#define LCD_SCL   22
 
 // OUTPUT
 #define SERVO_PIN  13
 #define BUZZER_PIN 25
 
-#define SCREEN_WIDTH 128
-#define SCREEN_HEIGHT 64
+// LCD ADDRESS
+#define LCD_ADDRESS 0x27
 
+// OBJECTS
 MFRC522 rfid(RFID_SS, RFID_RST);
-
-Adafruit_SSD1306 display(
-  SCREEN_WIDTH,
-  SCREEN_HEIGHT,
-  &Wire,
-  -1
-);
-
+LiquidCrystal_I2C lcd(LCD_ADDRESS, 16, 2);
 Servo doorServo;
 
 // =====================================
-// USER DATABASE (TEMPORARY)
-// UID TANPA SPASI, HURUF KAPITAL
+// USER DATABASE
 // =====================================
 
 struct User {
@@ -54,7 +45,7 @@ struct User {
 };
 
 User users[] = {
-  {"Andi",  "A37B2119", "Pharmacist"},
+  {"Andi",  "895CDEE6", "Pharmacist"},
   {"Budi",  "11223344", "Nurse"},
   {"Sinta", "AABBCCDD", "Admin"}
 };
@@ -71,54 +62,60 @@ unsigned long unlockTime = 0;
 const unsigned long unlockDuration = 3000;
 
 // =====================================
-// OLED DISPLAY
+// LCD DISPLAY
 // =====================================
 
-void showScreen(
-  String title,
-  String line1,
-  String line2
-) {
-  display.clearDisplay();
+void showLCD(String line1, String line2) {
 
-  display.setTextColor(SSD1306_WHITE);
-  display.setTextSize(1);
+  lcd.clear();
 
-  display.setCursor(0, 5);
-  display.println("MEDICORE SYSTEM");
+  lcd.setCursor(0, 0);
+  lcd.print(line1);
 
-  display.drawLine(0, 17, 128, 17, SSD1306_WHITE);
-
-  display.setCursor(0, 25);
-  display.println(title);
-
-  display.setCursor(0, 39);
-  display.println(line1);
-
-  display.setCursor(0, 51);
-  display.println(line2);
-
-  display.display();
+  lcd.setCursor(0, 1);
+  lcd.print(line2);
 }
 
 // =====================================
 // BUZZER
 // =====================================
 
-void beep(int duration) {
+// SUCCESS: 1 beep pendek
+void successBeep() {
+
   digitalWrite(BUZZER_PIN, HIGH);
-  delay(duration);
+  delay(120);
   digitalWrite(BUZZER_PIN, LOW);
+
+}
+
+// FAILED: 1 beep pendek + 1 beep panjang
+void failedBeep() {
+
+  // Beep pendek
+  digitalWrite(BUZZER_PIN, HIGH);
+  delay(120);
+  digitalWrite(BUZZER_PIN, LOW);
+
+  delay(150);
+
+  // Beep panjang
+  digitalWrite(BUZZER_PIN, HIGH);
+  delay(600);
+  digitalWrite(BUZZER_PIN, LOW);
+
 }
 
 // =====================================
-// RFID UID CONVERSION
+// RFID UID READER
 // =====================================
 
 String readUID() {
+
   String uid = "";
 
   for (byte i = 0; i < rfid.uid.size; i++) {
+
     if (rfid.uid.uidByte[i] < 0x10) {
       uid += "0";
     }
@@ -132,7 +129,7 @@ String readUID() {
 }
 
 // =====================================
-// USER AUTHENTICATION
+// AUTHENTICATION
 // =====================================
 
 int authenticateUser(String scannedUID) {
@@ -156,24 +153,26 @@ void grantAccess(int userIndex) {
 
   Serial.println("========================");
   Serial.println("ACCESS GRANTED");
+
   Serial.print("Name: ");
   Serial.println(users[userIndex].name);
+
   Serial.print("Role: ");
   Serial.println(users[userIndex].role);
+
   Serial.println("========================");
 
-  showScreen(
-    "ACCESS GRANTED",
-    String(users[userIndex].name),
-    String(users[userIndex].role)
-  );
+  showLCD("ACCESS GRANTED", users[userIndex].name);
 
-  beep(100);
+  // 1 beep pendek
+  successBeep();
 
+  // Buka pintu
   doorServo.write(90);
 
   doorOpen = true;
   unlockTime = millis();
+
 }
 
 // =====================================
@@ -184,19 +183,21 @@ void denyAccess(String uid) {
 
   Serial.println("========================");
   Serial.println("ACCESS DENIED");
+
   Serial.print("Unknown UID: ");
   Serial.println(uid);
+
   Serial.println("========================");
 
-  showScreen(
-    "ACCESS DENIED",
-    "Unknown User",
-    "Contact Administrator"
-  );
+  showLCD("ACCESS DENIED", "Unknown Card");
 
-  beep(200);
-  delay(150);
-  beep(200);
+  // 1 pendek + 1 panjang
+  failedBeep();
+
+  delay(1200);
+
+  showLCD("MEDICORE READY", "Scan Your Card");
+
 }
 
 // =====================================
@@ -207,29 +208,23 @@ void setup() {
 
   Serial.begin(115200);
 
+  // BUZZER
   pinMode(BUZZER_PIN, OUTPUT);
   digitalWrite(BUZZER_PIN, LOW);
 
-  // OLED
-  Wire.begin(OLED_SDA, OLED_SCL);
+  // LCD
+  Wire.begin(LCD_SDA, LCD_SCL);
 
-  if (!display.begin(
-    SSD1306_SWITCHCAPVCC,
-    0x3C
-  )) {
+  lcd.init();
+  lcd.backlight();
 
-    Serial.println("OLED ERROR");
-
-    while (true) {
-      delay(100);
-    }
-  }
+  showLCD("MEDICORE SYSTEM", "Initializing...");
 
   // SERVO
   doorServo.setPeriodHertz(50);
   doorServo.attach(SERVO_PIN, 500, 2400);
 
-  // Default locked
+  // Posisi terkunci
   doorServo.write(0);
 
   // RFID
@@ -242,18 +237,17 @@ void setup() {
 
   rfid.PCD_Init();
 
-  delay(500);
+  delay(1000);
 
-  showScreen(
-    "SYSTEM READY",
-    "Scan RFID Card",
-    "Door: LOCKED"
-  );
+  showLCD("MEDICORE READY", "Scan Your Card");
 
   Serial.println();
+  Serial.println("========================");
   Serial.println("MEDICORE SMART MEDICINE BOX");
-  Serial.println("PHASE 1 INITIALIZED");
-  Serial.println("SYSTEM READY");
+  Serial.println("SYSTEM INITIALIZED");
+  Serial.println("RFID READY");
+  Serial.println("========================");
+
 }
 
 // =====================================
@@ -262,28 +256,26 @@ void setup() {
 
 void loop() {
 
-  // Auto lock after 3 seconds
+  // AUTO LOCK AFTER 3 SECONDS
   if (doorOpen &&
       millis() - unlockTime >= unlockDuration) {
 
     doorServo.write(0);
+
     doorOpen = false;
 
     Serial.println("DOOR LOCKED");
 
-    showScreen(
-      "SYSTEM READY",
-      "Scan RFID Card",
-      "Door: LOCKED"
-    );
+    showLCD("MEDICORE READY", "Scan Your Card");
+
   }
 
-  // Prevent another access while door is open
+  // Jangan membaca kartu saat pintu terbuka
   if (doorOpen) {
     return;
   }
 
-  // Check RFID
+  // Cek kartu RFID
   if (!rfid.PICC_IsNewCardPresent()) {
     return;
   }
@@ -292,11 +284,13 @@ void loop() {
     return;
   }
 
+  // Baca UID
   String scannedUID = readUID();
 
   Serial.print("Scanned UID: ");
   Serial.println(scannedUID);
 
+  // Autentikasi
   int userIndex = authenticateUser(scannedUID);
 
   if (userIndex >= 0) {
@@ -307,16 +301,12 @@ void loop() {
 
     denyAccess(scannedUID);
 
-    showScreen(
-      "SYSTEM READY",
-      "Scan RFID Card",
-      "Door: LOCKED"
-    );
-
   }
 
+  // Hentikan komunikasi RFID
   rfid.PICC_HaltA();
   rfid.PCD_StopCrypto1();
 
   delay(300);
+
 }
